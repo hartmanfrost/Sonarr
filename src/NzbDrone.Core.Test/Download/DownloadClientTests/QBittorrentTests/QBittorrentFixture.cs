@@ -466,6 +466,68 @@ namespace NzbDrone.Core.Test.Download.DownloadClientTests.QBittorrentTests
             id.Should().NotBeNullOrEmpty();
         }
 
+        // hybrid_tail_padding.torrent: libtorrent 2.1 hybrid, v1 df2ae653..., v2 aa174fc8f43967cf...
+        private const string HybridV1Hash = "DF2AE653FDA7485DD7DBF87B90E58F7F99C8E953";
+        private const string HybridTruncatedV2Hash = "AA174FC8F43967CFC8C70C97B099B845D12EB107";
+
+        private void GivenTorrentFile(string name, string v1Hash)
+        {
+            var fileContent = File.ReadAllBytes(GetTestPath($"Files/Torrents/{name}.torrent"));
+
+            Mocker.GetMock<IHttpClient>()
+                  .Setup(s => s.GetAsync(It.IsAny<HttpRequest>()))
+                  .Returns<HttpRequest>(r => Task.FromResult(new HttpResponse(r, new HttpHeader(), fileContent)));
+
+            Mocker.GetMock<ITorrentFileInfoReader>()
+                  .Setup(s => s.GetHashFromTorrentFile(It.IsAny<byte[]>()))
+                  .Returns(v1Hash);
+
+            Mocker.GetMock<IQBittorrentProxy>()
+                  .Setup(s => s.AddTorrentFromFile(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<TorrentSeedConfiguration>(), It.IsAny<QBittorrentSettings>()));
+        }
+
+        private void GivenLoadedTorrentId(string id)
+        {
+            Mocker.GetMock<IQBittorrentProxy>()
+                  .Setup(s => s.IsTorrentLoaded(It.IsAny<string>(), It.IsAny<QBittorrentSettings>()))
+                  .Returns<string, QBittorrentSettings>((hash, settings) => hash == id.ToLower());
+        }
+
+        [Test]
+        public async Task Download_should_return_truncated_v2_hash_for_hybrid_torrent_when_qbittorrent_uses_it()
+        {
+            GivenTorrentFile("hybrid_tail_padding", HybridV1Hash);
+            GivenLoadedTorrentId(HybridTruncatedV2Hash);
+
+            var id = await Subject.Download(CreateRemoteEpisode(), CreateIndexer());
+
+            id.Should().Be(HybridTruncatedV2Hash);
+        }
+
+        [Test]
+        public async Task Download_should_return_v1_hash_for_hybrid_torrent_when_qbittorrent_uses_it()
+        {
+            GivenTorrentFile("hybrid_tail_padding", HybridV1Hash);
+            GivenLoadedTorrentId(HybridV1Hash);
+
+            var id = await Subject.Download(CreateRemoteEpisode(), CreateIndexer());
+
+            id.Should().Be(HybridV1Hash);
+        }
+
+        [Test]
+        public async Task Download_should_return_v1_hash_for_v1_torrent_without_waiting()
+        {
+            GivenTorrentFile("v1_only", "6E77AC1C9C31892E76F118DD47DBADDFA0122988");
+
+            var id = await Subject.Download(CreateRemoteEpisode(), CreateIndexer());
+
+            id.Should().Be("6E77AC1C9C31892E76F118DD47DBADDFA0122988");
+
+            Mocker.GetMock<IQBittorrentProxy>()
+                  .Verify(v => v.IsTorrentLoaded(It.IsAny<string>(), It.IsAny<QBittorrentSettings>()), Times.Never());
+        }
+
         [TestCase("magnet:?xt=urn:btih:ZPBPA2P6ROZPKRHK44D5OW6NHXU5Z6KR&tr=udp", "CBC2F069FE8BB2F544EAE707D75BCD3DE9DCF951")]
         public async Task Download_should_get_hash_from_magnet_url(string magnetUrl, string expectedHash)
         {

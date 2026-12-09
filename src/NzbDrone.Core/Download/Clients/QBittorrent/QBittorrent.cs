@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Security.Cryptography;
 using FluentValidation.Results;
+using MonoTorrent.BEncoding;
 using NLog;
 using NzbDrone.Common.Cache;
 using NzbDrone.Common.Disk;
@@ -140,6 +142,13 @@ namespace NzbDrone.Core.Download.Clients.QBittorrent
 
             Proxy.AddTorrentFromFile(filename, fileContent, addHasSetShareLimits ? remoteEpisode.SeedConfiguration : null, Settings);
 
+            var truncatedV2Hash = GetTruncatedV2Hash(hash, fileContent);
+
+            if (truncatedV2Hash != null)
+            {
+                hash = ResolveTorrentId(hash, truncatedV2Hash);
+            }
+
             if ((!addHasSetShareLimits && setShareLimits) || moveToTop || forceStart)
             {
                 if (!WaitForTorrent(hash))
@@ -185,6 +194,67 @@ namespace NzbDrone.Core.Download.Clients.QBittorrent
             }
 
             return hash;
+        }
+
+        // qBittorrent built on libtorrent 2 identifies a torrent that has v2 metadata (BEP 52,
+        // hybrid v1 + v2 included) by its v2 info hash truncated to 40 hex characters, not by the
+        // v1 hash Sonarr computes. Its API answers 404 for the v1 hash of such a torrent, so the
+        // download would never be matched to its history entry. Builds on libtorrent 1.2 keep
+        // using the v1 hash, hence ResolveTorrentId asks qBittorrent which one it registered.
+        private string GetTruncatedV2Hash(string v1Hash, byte[] fileContent)
+        {
+            try
+            {
+                var torrent = BEncodedValue.Decode<BEncodedDictionary>(fileContent);
+
+                if (!torrent.TryGetValue("info", out var infoValue) || infoValue is not BEncodedDictionary info || !info.ContainsKey("meta version"))
+                {
+                    return null;
+                }
+
+                var infoBytes = info.Encode();
+
+                // Re-encoding reproduces the original bytes only for canonical metadata, which the
+                // matching v1 hash proves.
+                if (!Convert.ToHexString(SHA1.HashData(infoBytes)).Equals(v1Hash, StringComparison.OrdinalIgnoreCase))
+                {
+                    _logger.Debug("Torrent metadata of {0} is not canonical, keeping the v1 hash", v1Hash);
+                    return null;
+                }
+
+                return Convert.ToHexString(SHA256.HashData(infoBytes)).Substring(0, 40);
+            }
+            catch (Exception ex)
+            {
+                _logger.Debug(ex, "Failed to read v2 metadata of torrent {0}", v1Hash);
+                return null;
+            }
+        }
+
+        private string ResolveTorrentId(string v1Hash, string truncatedV2Hash)
+        {
+            for (var attempt = 0; attempt < 50; attempt++)
+            {
+                foreach (var candidate in new[] { truncatedV2Hash, v1Hash })
+                {
+                    try
+                    {
+                        if (Proxy.IsTorrentLoaded(candidate.ToLower(), Settings))
+                        {
+                            return candidate;
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                System.Threading.Thread.Sleep(100);
+            }
+
+            _logger.Warn("Torrent with v2 metadata ({0} / {1}) not visible in qBittorrent within 5 s, tracking it by its v1 hash", truncatedV2Hash, v1Hash);
+
+            return v1Hash;
         }
 
         protected bool WaitForTorrent(string hash)
