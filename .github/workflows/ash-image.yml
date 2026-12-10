@@ -1,5 +1,6 @@
 # CI for the ash cluster's patched Sonarr image.
-# Lives only on the `ash` branch (v4.0.16.2946 + the anime season-pack episode-search fix).
+# Lives only on the `ash` branch (v4.0.16.2946 + the anime season-pack episode-search fix
+# and the cumulative-pack gap filling).
 # Pushes a moving `ash-latest` tag (tracked by argocd-image-updater via digest)
 # and an immutable `ash-<sha>` tag for rollbacks.
 name: Build ash image
@@ -45,6 +46,8 @@ jobs:
           file: docker/Dockerfile
           platforms: linux/amd64
           push: true
+          build-args: |
+            SOURCE_COMMIT=${{ github.sha }}
           tags: |
             ghcr.io/${{ github.repository_owner }}/sonarr:ash-latest
             ghcr.io/${{ github.repository_owner }}/sonarr:ash-${{ github.sha }}
