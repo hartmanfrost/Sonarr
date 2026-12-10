@@ -169,9 +169,21 @@ namespace NzbDrone.Core.Test.Download.CompletedDownloadServiceTests
 
             GivenImportResults(NotAnUpgrade(1, 6).Concat(Refused(ImportRejectionReason.EpisodeAlreadyImported, 7, 9)));
 
+            // Nothing was imported in this pass, so the event carries the library files of E07-09 (never an empty list:
+            // the notification handler takes the first path of the list).
+            var importedEpisodes = Enumerable.Range(7, 3).Select(n => new Episode { Id = n, EpisodeFileId = 200 + n }).ToList();
+
+            Mocker.GetMock<IEpisodeService>()
+                  .Setup(s => s.GetEpisodes(It.Is<IEnumerable<int>>(ids => ids.OrderBy(i => i).SequenceEqual(new[] { 7, 8, 9 }))))
+                  .Returns(importedEpisodes);
+
+            Mocker.GetMock<IMediaFileService>()
+                  .Setup(s => s.GetFiles(It.Is<IEnumerable<int>>(ids => ids.OrderBy(i => i).SequenceEqual(new[] { 207, 208, 209 }))))
+                  .Returns(Enumerable.Range(7, 3).Select(n => new EpisodeFile { Id = 200 + n }).ToList());
+
             Subject.Import(_trackedDownload);
 
-            AssertImported(0);
+            AssertImported(3);
         }
 
         [Test]
