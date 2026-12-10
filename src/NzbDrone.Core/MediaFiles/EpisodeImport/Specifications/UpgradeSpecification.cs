@@ -79,6 +79,23 @@ namespace NzbDrone.Core.MediaFiles.EpisodeImport.Specifications
                         currentFormatScore);
                 }
 
+                // A download only carries an equal file for an episode the library already holds when a cumulative
+                // pack was grabbed to fill a gap (or the release title promised more than its files deliver). Replacing
+                // the existing file then gains nothing and loses whatever was done to it after its import (muxed dub
+                // tracks, hand fixes), so automatic imports keep the existing file. The completion logic counts the
+                // refusal as "held". Manual imports (no download client item) keep stock behaviour.
+                if (downloadClientItem != null &&
+                    qualityCompare == 0 &&
+                    localEpisode.Quality.Revision.CompareTo(episodeFile.Quality.Revision) == 0 &&
+                    newFormatScore == currentFormatScore)
+                {
+                    _logger.Debug("Same quality and custom format score as the existing file, keeping it. Skipping {0}", localEpisode.Path);
+
+                    return ImportSpecDecision.Reject(ImportRejectionReason.NotCustomFormatUpgrade,
+                        "Not an upgrade for existing episode file(s): same quality and Custom Format score ({0}), keeping the existing file",
+                        newFormatScore);
+                }
+
                 _logger.Debug("New item's custom formats [{0}] ({1}) improve on [{2}] ({3}), accepting",
                     newFormats != null ? newFormats.ConcatToString() : "",
                     newFormatScore,

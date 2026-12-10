@@ -436,6 +436,69 @@ namespace NzbDrone.Core.Test.MediaFiles.EpisodeImport.Specifications
             Subject.IsSatisfiedBy(_localEpisode, null).Accepted.Should().BeTrue();
         }
 
+        private void GivenEqualExistingFile()
+        {
+            Mocker.GetMock<IConfigService>()
+                  .Setup(s => s.DownloadPropersAndRepacks)
+                  .Returns(ProperDownloadTypes.PreferAndUpgrade);
+
+            Mocker.GetMock<ICustomFormatCalculationService>()
+                  .Setup(s => s.ParseCustomFormat(It.IsAny<EpisodeFile>()))
+                  .Returns(new List<CustomFormat>());
+
+            _localEpisode.Quality = new QualityModel(Quality.Bluray1080p);
+            _localEpisode.CustomFormats = new List<CustomFormat>();
+            _localEpisode.CustomFormatScore = 0;
+
+            _localEpisode.Episodes = Builder<Episode>.CreateListOfSize(1)
+                                                     .All()
+                                                     .With(e => e.EpisodeFileId = 1)
+                                                     .With(e => e.EpisodeFile = new LazyLoaded<EpisodeFile>(
+                                                         new EpisodeFile
+                                                         {
+                                                             Quality = new QualityModel(Quality.Bluray1080p)
+                                                         }))
+                                                     .Build()
+                                                     .ToList();
+        }
+
+        [Test]
+        public void should_keep_an_equal_existing_file_on_a_download_client_import()
+        {
+            GivenEqualExistingFile();
+
+            var decision = Subject.IsSatisfiedBy(_localEpisode, new NzbDrone.Core.Download.DownloadClientItem());
+
+            decision.Accepted.Should().BeFalse();
+            decision.Reason.Should().Be(NzbDrone.Core.MediaFiles.EpisodeImport.ImportRejectionReason.NotCustomFormatUpgrade);
+        }
+
+        [Test]
+        public void should_accept_an_equal_existing_file_on_a_manual_import()
+        {
+            GivenEqualExistingFile();
+
+            Subject.IsSatisfiedBy(_localEpisode, null).Accepted.Should().BeTrue();
+        }
+
+        [Test]
+        public void should_accept_a_revision_upgrade_on_a_download_client_import()
+        {
+            GivenEqualExistingFile();
+            _localEpisode.Quality = new QualityModel(Quality.Bluray1080p, new Revision(version: 2));
+
+            Subject.IsSatisfiedBy(_localEpisode, new NzbDrone.Core.Download.DownloadClientItem()).Accepted.Should().BeTrue();
+        }
+
+        [Test]
+        public void should_accept_a_custom_format_upgrade_on_a_download_client_import()
+        {
+            GivenEqualExistingFile();
+            _localEpisode.CustomFormatScore = 10;
+
+            Subject.IsSatisfiedBy(_localEpisode, new NzbDrone.Core.Download.DownloadClientItem()).Accepted.Should().BeTrue();
+        }
+
         [Test]
         public void should_return_true_if_episode_file_is_null()
         {
