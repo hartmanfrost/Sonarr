@@ -282,6 +282,21 @@ namespace NzbDrone.Core.Test.Download.CompletedDownloadServiceTests
         }
 
         [Test]
+        public void should_not_mark_as_imported_when_the_file_of_an_unaired_episode_was_refused()
+        {
+            // The torrent does hold a file for E08 (unaired or TBA), but it was refused for a real reason:
+            // being unaired must not excuse it.
+            EpisodeOf(8).AirDateUtc = null;
+            EpisodeOf(9).AirDateUtc = DateTime.UtcNow.AddDays(3);
+
+            GivenImportResults(NotAnUpgrade(1, 6).Concat(Imported(7, 7)).Concat(Refused(ImportRejectionReason.Sample, 8, 8)));
+
+            Subject.Import(_trackedDownload);
+
+            AssertBlocked();
+        }
+
+        [Test]
         public void should_not_mark_as_imported_when_a_missing_episode_has_aired_even_if_a_later_one_has_not()
         {
             // E08 aired and the torrent lacked it: only E09 is excused.

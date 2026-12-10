@@ -345,8 +345,16 @@ namespace NzbDrone.Core.Download
 
             var now = DateTime.UtcNow;
 
+            // Episodes the download did deliver a file for: if that file was refused for any other reason than
+            // "not an upgrade", the episode is not excused by being unaired, the refusal needs attention.
+            var refusedEpisodeIds = importResults
+                .Where(c => c.Result != ImportResultType.Imported && c.ImportDecision.LocalEpisode != null)
+                .SelectMany(c => c.ImportDecision.LocalEpisode.Episodes)
+                .Select(e => e.Id)
+                .ToHashSet();
+
             var notYetAiredEpisodeIds = trackedDownload.RemoteEpisode.Episodes
-                .Where(e => !e.HasFile && !e.HasAired(now))
+                .Where(e => !e.HasFile && !e.HasAired(now) && !refusedEpisodeIds.Contains(e.Id))
                 .Select(e => e.Id)
                 .ToHashSet();
 
