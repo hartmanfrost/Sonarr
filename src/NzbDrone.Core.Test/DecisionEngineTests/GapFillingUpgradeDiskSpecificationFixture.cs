@@ -66,7 +66,7 @@ namespace NzbDrone.Core.Test.DecisionEngineTests
                   .Setup(x => x.ParseCustomFormat(It.IsAny<EpisodeFile>()))
                   .Returns(() => _existingFormats);
 
-            // E01-E06 have files, E07-E09 are monitored and missing.
+            // E01-E06 have files, E07-E09 are monitored, missing and have aired.
             _episodes = new List<Episode>();
 
             for (var i = 1; i <= 9; i++)
@@ -80,7 +80,8 @@ namespace NzbDrone.Core.Test.DecisionEngineTests
                     EpisodeNumber = i,
                     Monitored = true,
                     EpisodeFileId = hasFile ? 100 + i : 0,
-                    EpisodeFile = hasFile ? GivenFile(Quality.WEBDL1080p) : null
+                    EpisodeFile = hasFile ? GivenFile(Quality.WEBDL1080p) : null,
+                    AirDateUtc = DateTime.UtcNow.AddDays(i - 20)
                 });
             }
 
@@ -111,6 +112,14 @@ namespace NzbDrone.Core.Test.DecisionEngineTests
         private void GivenGapFree()
         {
             _episodes.RemoveAll(e => !e.HasFile);
+        }
+
+        private void GivenUnaired(params int[] episodeNumbers)
+        {
+            foreach (var episodeNumber in episodeNumbers)
+            {
+                _episodes[episodeNumber - 1].AirDateUtc = DateTime.UtcNow.AddDays(episodeNumber);
+            }
         }
 
         private void GivenReleaseQuality(Quality quality, int revision = 1)
@@ -225,6 +234,50 @@ namespace NzbDrone.Core.Test.DecisionEngineTests
             _episodes.ForEach(e => e.Monitored = e.HasFile);
 
             Subject.IsSatisfiedBy(_remoteEpisode, null).Accepted.Should().BeFalse();
+        }
+
+        [Test]
+        public void should_reject_the_pack_when_the_only_missing_episodes_have_not_aired()
+        {
+            // The title names E01-E09 but E07-E09 are in the future: nothing in the torrent can fill them, so the
+            // stock checks apply and the equal files on disk reject it.
+            GivenUnaired(7, 8, 9);
+
+            var decision = Subject.IsSatisfiedBy(_remoteEpisode, null);
+
+            decision.Accepted.Should().BeFalse();
+            decision.Reason.Should().Be(DownloadRejectionReason.DiskCutoffMet);
+        }
+
+        [Test]
+        public void should_reject_the_pack_when_the_only_missing_episodes_have_no_air_date()
+        {
+            _episodes.ForEach(e => e.AirDateUtc = e.HasFile ? e.AirDateUtc : null);
+
+            var decision = Subject.IsSatisfiedBy(_remoteEpisode, null);
+
+            decision.Accepted.Should().BeFalse();
+            decision.Reason.Should().Be(DownloadRejectionReason.DiskCutoffMet);
+        }
+
+        [Test]
+        public void should_accept_the_pack_when_an_aired_episode_is_missing_next_to_unaired_ones()
+        {
+            GivenUnaired(8, 9);
+
+            Subject.IsSatisfiedBy(_remoteEpisode, null).Accepted.Should().BeTrue();
+        }
+
+        [Test]
+        public void should_still_reject_a_pack_with_a_better_existing_file_when_the_gap_is_aired_and_the_rest_unaired()
+        {
+            GivenUnaired(8, 9);
+            GivenExistingFile(3, Quality.Bluray1080p);
+
+            var decision = Subject.IsSatisfiedBy(_remoteEpisode, null);
+
+            decision.Accepted.Should().BeFalse();
+            decision.Reason.Should().Be(DownloadRejectionReason.DiskHigherPreference);
         }
 
         [Test]
