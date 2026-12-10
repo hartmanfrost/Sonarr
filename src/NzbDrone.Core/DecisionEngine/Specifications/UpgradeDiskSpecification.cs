@@ -2,7 +2,9 @@ using System.Linq;
 using NLog;
 using NzbDrone.Core.CustomFormats;
 using NzbDrone.Core.IndexerSearch.Definitions;
+using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.Parser.Model;
+using NzbDrone.Core.Profiles.Qualities;
 
 namespace NzbDrone.Core.DecisionEngine.Specifications
 {
@@ -28,11 +30,32 @@ namespace NzbDrone.Core.DecisionEngine.Specifications
         {
             var qualityProfile = subject.Series.QualityProfile.Value;
 
+            // A release that fills a gap (a monitored episode without a file) is judged differently from one that
+            // only touches episodes already on disk. Cumulative packs (E01-09 now, E01-10 next week) cover files
+            // the library already has, and refusing them for that would leave the new episodes missing for good.
+            // The existing files only have to be no better than the release: equal is fine, cutoff is not a veto.
+            // The import then decides per file: it refuses a file that is worse than the one on disk and replaces
+            // it with an equal or better one. UpgradeAllowedSpecification still refuses a release that would upgrade
+            // a file when the profile forbids upgrades.
+            var fillsGap = subject.FillsMissingEpisode();
+
             foreach (var file in subject.Episodes.Where(c => c.EpisodeFileId != 0).Select(c => c.EpisodeFile.Value))
             {
                 if (file == null)
                 {
                     _logger.Debug("File is no longer available, skipping this file.");
+                    continue;
+                }
+
+                if (fillsGap)
+                {
+                    var downgradeRejection = CheckExistingFileIsNotBetter(subject, qualityProfile, file);
+
+                    if (downgradeRejection != null)
+                    {
+                        return downgradeRejection;
+                    }
+
                     continue;
                 }
 
@@ -88,6 +111,33 @@ namespace NzbDrone.Core.DecisionEngine.Specifications
             }
 
             return DownloadSpecDecision.Accept();
+        }
+
+        private DownloadSpecDecision CheckExistingFileIsNotBetter(RemoteEpisode subject, QualityProfile qualityProfile, EpisodeFile file)
+        {
+            _logger.Debug("Release fills a missing episode, only checking that existing file {0} is not better.", file.Quality);
+
+            var customFormats = _formatService.ParseCustomFormat(file);
+
+            var downgradeReason = _upgradableSpecification.IsDowngrade(qualityProfile,
+                file.Quality,
+                customFormats,
+                subject.ParsedEpisodeInfo.Quality,
+                subject.CustomFormats);
+
+            switch (downgradeReason)
+            {
+                case UpgradeableRejectReason.BetterQuality:
+                    return DownloadSpecDecision.Reject(DownloadRejectionReason.DiskHigherPreference, "Existing file on disk is of higher preference (release fills a missing episode): {0}", file.Quality);
+
+                case UpgradeableRejectReason.BetterRevision:
+                    return DownloadSpecDecision.Reject(DownloadRejectionReason.DiskHigherRevision, "Existing file on disk is of higher revision (release fills a missing episode): {0}", file.Quality.Revision);
+
+                case UpgradeableRejectReason.CustomFormatScore:
+                    return DownloadSpecDecision.Reject(DownloadRejectionReason.DiskCustomFormatScore, "Existing file on disk has a higher Custom Format score (release fills a missing episode): {0}", qualityProfile.CalculateCustomFormatScore(customFormats));
+            }
+
+            return null;
         }
     }
 }

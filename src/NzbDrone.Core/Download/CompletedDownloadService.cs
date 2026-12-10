@@ -26,6 +26,13 @@ namespace NzbDrone.Core.Download
 
     public class CompletedDownloadService : ICompletedDownloadService
     {
+        private static readonly HashSet<ImportRejectionReason> NotAnUpgradeReasons = new HashSet<ImportRejectionReason>
+        {
+            ImportRejectionReason.NotQualityUpgrade,
+            ImportRejectionReason.NotRevisionUpgrade,
+            ImportRejectionReason.NotCustomFormatUpgrade
+        };
+
         private readonly IEventAggregator _eventAggregator;
         private readonly IHistoryService _historyService;
         private readonly IProvideImportItemService _provideImportItemService;
@@ -236,6 +243,25 @@ namespace NzbDrone.Core.Download
             var atLeastOneEpisodeImported = importResults.Any(c => c.Result == ImportResultType.Imported);
             var allEpisodesImportedInHistory = _trackedDownloadAlreadyImported.IsImported(trackedDownload, historyItems);
 
+            // A cumulative pack (E01-09) grabbed to fill a gap also carries episodes the library already holds.
+            // When their files are worse than the ones on disk the import refuses them as "not an upgrade" and
+            // nothing will ever import them, so those episodes must not keep the download blocked once everything
+            // that was missing has been imported.
+            var allEpisodesImportedOrHeld = !allEpisodesImportedInHistory &&
+                                            AllEpisodesImportedOrAlreadyHeld(trackedDownload, importResults, historyItems);
+
+            if (allEpisodesImportedOrHeld)
+            {
+                _logger.Debug("All missing episodes were imported for {0}, the others were refused as not an upgrade for the files already in the library", trackedDownload.DownloadItem.Title);
+
+                var importedFiles = importResults.Where(c => c.Result == ImportResultType.Imported).Select(c => c.EpisodeFile).ToList();
+
+                trackedDownload.State = TrackedDownloadState.Imported;
+                _eventAggregator.PublishEvent(new DownloadCompletedEvent(trackedDownload, trackedDownload.RemoteEpisode.Series.Id, importedFiles, releaseInfo));
+
+                return true;
+            }
+
             if (allEpisodesImportedInHistory)
             {
                 // Log different error messages depending on the circumstances, but treat both as fully imported, because that's the reality.
@@ -268,6 +294,46 @@ namespace NzbDrone.Core.Download
 
             _logger.Debug("Not all episodes have been imported for the release '{0}'", trackedDownload.DownloadItem.Title);
             return false;
+        }
+
+        // True when every episode of the release is accounted for and at least one of them was really imported.
+        // An episode is accounted for when it was imported now, imported earlier for this download (its last
+        // history event), or its file was refused only because the library holds a better one
+        // (NotQualityUpgrade, NotRevisionUpgrade and NotCustomFormatUpgrade: the import's downgrade refusals).
+        // A download where nothing was imported stays blocked, as before: that is a rejected download, not a gap fill.
+        private bool AllEpisodesImportedOrAlreadyHeld(TrackedDownload trackedDownload, List<ImportResult> importResults, List<EpisodeHistory> historyItems)
+        {
+            var heldEpisodeIds = importResults
+                .Where(c => c.Result == ImportResultType.Rejected &&
+                            c.ImportDecision.LocalEpisode != null &&
+                            c.ImportDecision.LocalEpisode.Episodes.Any() &&
+                            c.ImportDecision.Rejections.Any() &&
+                            c.ImportDecision.Rejections.All(r => NotAnUpgradeReasons.Contains(r.Reason)) &&
+
+                            // A file that also covers an episode without a file is not "held": that episode is still missing.
+                            c.ImportDecision.LocalEpisode.Episodes.All(e => e.EpisodeFileId > 0))
+                .SelectMany(c => c.ImportDecision.LocalEpisode.Episodes)
+                .Select(e => e.Id)
+                .ToHashSet();
+
+            if (heldEpisodeIds.Empty())
+            {
+                return false;
+            }
+
+            var importedEpisodeIds = importResults
+                .Where(c => c.Result == ImportResultType.Imported)
+                .SelectMany(c => c.ImportDecision.LocalEpisode.Episodes)
+                .Select(e => e.Id)
+                .ToHashSet();
+
+            // Same rule as TrackedDownloadAlreadyImported: the last event of this download for the episode.
+            var releaseEpisodeIds = trackedDownload.RemoteEpisode.Episodes.Select(e => e.Id).ToList();
+
+            importedEpisodeIds.UnionWith(releaseEpisodeIds.Where(id => historyItems.FirstOrDefault(h => h.EpisodeId == id)?.EventType == EpisodeHistoryEventType.DownloadFolderImported));
+
+            return releaseEpisodeIds.Any(id => importedEpisodeIds.Contains(id)) &&
+                   releaseEpisodeIds.All(id => importedEpisodeIds.Contains(id) || heldEpisodeIds.Contains(id));
         }
 
         private void SetStateToImportBlocked(TrackedDownload trackedDownload)
