@@ -31,7 +31,7 @@ namespace NzbDrone.Core.Test.Download.CompletedDownloadServiceTests
         public void Setup()
         {
             _episodes = Enumerable.Range(1, 9)
-                                  .Select(i => new Episode { Id = i, SeasonNumber = 1, EpisodeNumber = i, EpisodeFileId = i <= 6 ? 100 + i : 0 })
+                                  .Select(i => new Episode { Id = i, SeasonNumber = 1, EpisodeNumber = i, EpisodeFileId = i <= 6 ? 100 + i : 0, AirDateUtc = DateTime.UtcNow.AddDays(-30) })
                                   .ToList();
 
             var completed = Builder<DownloadClientItem>.CreateNew()
@@ -248,6 +248,60 @@ namespace NzbDrone.Core.Test.Download.CompletedDownloadServiceTests
                 .Concat(Imported(8, 9));
 
             GivenImportResults(results);
+
+            Subject.Import(_trackedDownload);
+
+            AssertBlocked();
+        }
+
+        [Test]
+        public void should_mark_as_imported_when_the_imported_gap_is_followed_by_episodes_that_have_not_aired()
+        {
+            // The pack is titled E01-09 but E08-09 have not aired: the torrent holds E01-07 only.
+            EpisodeOf(8).AirDateUtc = DateTime.UtcNow.AddDays(3);
+            EpisodeOf(9).AirDateUtc = DateTime.UtcNow.AddDays(10);
+
+            GivenImportResults(NotAnUpgrade(1, 6).Concat(Imported(7, 7)));
+
+            Subject.Import(_trackedDownload);
+
+            AssertImported(1);
+        }
+
+        [Test]
+        public void should_mark_as_imported_when_the_unaired_episodes_have_no_air_date()
+        {
+            EpisodeOf(8).AirDateUtc = null;
+            EpisodeOf(9).AirDateUtc = null;
+
+            GivenImportResults(NotAnUpgrade(1, 6).Concat(Imported(7, 7)));
+
+            Subject.Import(_trackedDownload);
+
+            AssertImported(1);
+        }
+
+        [Test]
+        public void should_not_mark_as_imported_when_a_missing_episode_has_aired_even_if_a_later_one_has_not()
+        {
+            // E08 aired and the torrent lacked it: only E09 is excused.
+            EpisodeOf(9).AirDateUtc = DateTime.UtcNow.AddDays(3);
+
+            GivenImportResults(NotAnUpgrade(1, 6).Concat(Imported(7, 7)));
+
+            Subject.Import(_trackedDownload);
+
+            AssertBlocked();
+        }
+
+        [Test]
+        public void should_not_mark_as_imported_when_only_unaired_episodes_are_left_but_nothing_was_imported()
+        {
+            EpisodeOf(7).AirDateUtc = DateTime.UtcNow.AddDays(1);
+            EpisodeOf(8).AirDateUtc = DateTime.UtcNow.AddDays(2);
+            EpisodeOf(9).AirDateUtc = DateTime.UtcNow.AddDays(3);
+
+            GivenImportResults(NotAnUpgrade(1, 6));
 
             Subject.Import(_trackedDownload);
 

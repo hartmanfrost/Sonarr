@@ -27,7 +27,8 @@ namespace NzbDrone.Core.DecisionEngine.Specifications
             return remoteEpisode.Episodes.Any(e => e.Monitored && !e.HasFile && e.HasAired(now));
         }
 
-        private static bool HasAired(this Episode episode, DateTime now)
+        // Shared with the completion check of a download (CompletedDownloadService), which must judge "aired" the same way.
+        public static bool HasAired(this Episode episode, DateTime now)
         {
             return episode.AirDateUtc.HasValue && episode.AirDateUtc.Value.Before(now);
         }

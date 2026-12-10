@@ -6,6 +6,7 @@ using NLog;
 using NzbDrone.Common.EnvironmentInfo;
 using NzbDrone.Common.Extensions;
 using NzbDrone.Common.Instrumentation.Extensions;
+using NzbDrone.Core.DecisionEngine.Specifications;
 using NzbDrone.Core.Download.TrackedDownloads;
 using NzbDrone.Core.History;
 using NzbDrone.Core.MediaFiles;
@@ -303,7 +304,10 @@ namespace NzbDrone.Core.Download
         // True when every episode of the release is accounted for and at least one of them was really imported.
         // An episode is accounted for when it was imported now, imported earlier for this download (its last
         // history event), or its file was refused only because the library holds a better one
-        // (NotQualityUpgrade, NotRevisionUpgrade and NotCustomFormatUpgrade: the import's downgrade refusals).
+        // (NotQualityUpgrade, NotRevisionUpgrade and NotCustomFormatUpgrade: the import's downgrade refusals), or it
+        // has no file and has not aired yet (null or future air date, as RemoteEpisodeGapExtensions judges it): a pack
+        // titled E01-12 cannot hold E11-12 while they are unaired, so they must not block the download. An episode
+        // that has aired and is still missing is not accounted for: the torrent lacked an episode it claimed.
         // A download where nothing was imported stays blocked, as before: that is a rejected download, not a gap fill.
         // importedEpisodeIds are the release episodes that were imported, now or earlier.
         private bool TryGetEpisodesImportedOrHeld(TrackedDownload trackedDownload, List<ImportResult> importResults, List<EpisodeHistory> historyItems, out List<int> importedEpisodeIds)
@@ -323,11 +327,6 @@ namespace NzbDrone.Core.Download
                 .Select(e => e.Id)
                 .ToHashSet();
 
-            if (heldEpisodeIds.Empty())
-            {
-                return false;
-            }
-
             var importedNowIds = importResults
                 .Where(c => c.Result == ImportResultType.Imported)
                 .SelectMany(c => c.ImportDecision.LocalEpisode.Episodes)
@@ -344,8 +343,15 @@ namespace NzbDrone.Core.Download
 
             importedEpisodeIds = imported;
 
+            var now = DateTime.UtcNow;
+
+            var notYetAiredEpisodeIds = trackedDownload.RemoteEpisode.Episodes
+                .Where(e => !e.HasFile && !e.HasAired(now))
+                .Select(e => e.Id)
+                .ToHashSet();
+
             return imported.Any() &&
-                   releaseEpisodeIds.All(id => imported.Contains(id) || heldEpisodeIds.Contains(id));
+                   releaseEpisodeIds.All(id => imported.Contains(id) || heldEpisodeIds.Contains(id) || notYetAiredEpisodeIds.Contains(id));
         }
 
         private void SetStateToImportBlocked(TrackedDownload trackedDownload)
